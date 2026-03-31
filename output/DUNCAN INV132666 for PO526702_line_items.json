@@ -1,0 +1,50 @@
+[
+  {
+    "invoice_id": "132666",
+    "line_no": "1",
+    "item_id": "Fellowes Office Chair Black Upholstery, Aluminium Base",
+    "quantity": "10",
+    "unit_price": "79.99",
+    "tax_percent": "20.0",
+    "po_id": "526702",
+    "line_total": "799.90",
+    "tax_amount": "159.98",
+    "total_with_tax": "959.88",
+    "created_date": "",
+    "created_by": "",
+    "last_modified_by": "",
+    "last_modified_date": ""
+  },
+  {
+    "invoice_id": "132666",
+    "line_no": "2",
+    "item_id": "Fellowes Office Chair Green Upholstery, Metal Base",
+    "quantity": "10",
+    "unit_price": "79.99",
+    "tax_percent": "20.0",
+    "po_id": "526702",
+    "line_total": "799.90",
+    "tax_amount": "159.98",
+    "total_with_tax": "959.88",
+    "created_date": "",
+    "created_by": "",
+    "last_modified_by": "",
+    "last_modified_date": ""
+  },
+  {
+    "invoice_id": "132666",
+    "line_no": "3",
+    "item_id": "Fellowes Office Chair Grey Upholstery, Steel Base",
+    "quantity": "10",
+    "unit_price": "79.99",
+    "tax_percent": "20.0",
+    "po_id": "526702",
+    "line_total": "799.90",
+    "tax_amount": "159.98",
+    "total_with_tax": "959.88",
+    "created_date": "",
+    "created_by": "",
+    "last_modified_by": "",
+    "last_modified_date": ""
+  }
+]

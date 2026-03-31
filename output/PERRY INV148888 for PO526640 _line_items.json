@@ -1,0 +1,50 @@
+[
+  {
+    "invoice_id": "148888",
+    "line_no": "1",
+    "item_id": "Fellowes Office Chair, Black",
+    "quantity": "10",
+    "unit_price": "84.99",
+    "tax_percent": "20.0",
+    "po_id": "526640",
+    "line_total": "849.90",
+    "tax_amount": "169.98",
+    "total_with_tax": "1019.88",
+    "created_date": "",
+    "created_by": "",
+    "last_modified_by": "",
+    "last_modified_date": ""
+  },
+  {
+    "invoice_id": "148888",
+    "line_no": "2",
+    "item_id": "Fellowes Office Chair, Green",
+    "quantity": "10",
+    "unit_price": "79.99",
+    "tax_percent": "20.0",
+    "po_id": "526640",
+    "line_total": "799.90",
+    "tax_amount": "159.98",
+    "total_with_tax": "959.88",
+    "created_date": "",
+    "created_by": "",
+    "last_modified_by": "",
+    "last_modified_date": ""
+  },
+  {
+    "invoice_id": "148888",
+    "line_no": "3",
+    "item_id": "Fellowes Office Chair, Grey",
+    "quantity": "10",
+    "unit_price": "79.99",
+    "tax_percent": "20.0",
+    "po_id": "526640",
+    "line_total": "799.90",
+    "tax_amount": "159.98",
+    "total_with_tax": "959.88",
+    "created_date": "",
+    "created_by": "",
+    "last_modified_by": "",
+    "last_modified_date": ""
+  }
+]
