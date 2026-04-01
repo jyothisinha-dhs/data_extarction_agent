@@ -1,10 +1,3 @@
-"""
-OCR engine for scanned PDFs – uses Tesseract via pytesseract.
-
-Provides two entry points:
-  - run_ocr(file_path)            → plain text
-  - run_ocr_with_boxes(file_path) → (text, word_boxes)
-"""
 
 from __future__ import annotations
 
@@ -41,14 +34,6 @@ class WordBox(TypedDict):
 # ── Image preprocessing ───────────────────────────────────────
 
 def _preprocess(img: Image.Image) -> Image.Image:
-    """
-    Clean up an image before OCR:
-      1. Convert to grayscale
-      2. Resize if too small
-      3. Enhance contrast
-      4. Denoise (median filter)
-      5. Binarize (adaptive-style via global threshold)
-    """
     # 1. Grayscale
     img = img.convert("L")
 
@@ -76,7 +61,8 @@ def _preprocess(img: Image.Image) -> Image.Image:
 
 
 def _otsu_threshold(gray: np.ndarray) -> int:
-    """Compute Otsu's optimal threshold for a grayscale image array."""
+
+
     hist, _ = np.histogram(gray.ravel(), bins=256, range=(0, 256))
     total = gray.size
     current_sum = 0.0
@@ -106,7 +92,8 @@ def _otsu_threshold(gray: np.ndarray) -> int:
 # ── PDF → images ──────────────────────────────────────────────
 
 def _pdf_to_images(file_path: str, dpi: int = OCR_DPI) -> list[Image.Image]:
-    """Render every page of a PDF to a PIL Image at the given DPI."""
+
+
     images: list[Image.Image] = []
     zoom = dpi / 72
     mat = fitz.Matrix(zoom, zoom)
@@ -121,9 +108,6 @@ def _pdf_to_images(file_path: str, dpi: int = OCR_DPI) -> list[Image.Image]:
 # ── Public API ────────────────────────────────────────────────
 
 def run_ocr(file_path: str) -> str:
-    """
-    Run OCR on every page of a PDF and return the combined text.
-    """
     images = _pdf_to_images(file_path)
     text_parts: list[str] = []
 
@@ -137,13 +121,6 @@ def run_ocr(file_path: str) -> str:
 
 
 def run_ocr_with_boxes(file_path: str) -> tuple[str, list[WordBox]]:
-    """
-    Run OCR and return (full_text, list_of_word_boxes).
-
-    Each WordBox carries the word text plus its bounding rectangle
-    (x, y, w, h) in pixel coordinates.  Multi-page PDFs accumulate
-    a Y-offset so boxes from later pages don't overlap earlier ones.
-    """
     images = _pdf_to_images(file_path)
     all_text_parts: list[str] = []
     all_boxes: list[WordBox] = []

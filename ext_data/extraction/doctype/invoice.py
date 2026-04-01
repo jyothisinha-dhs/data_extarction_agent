@@ -1,13 +1,3 @@
-"""
-Invoice-specific extraction logic with internal confidence ranking.
-
-Extraction flow for every field:
-  1. Collect candidates from GLiNER, spaCy, regex, heuristics
-  2. Assign base confidence per source
-  3. Apply field-specific quality adjustments
-  4. Pick the highest-confidence candidate
-  5. Return ONLY the clean value (no confidence / source in output)
-"""
 
 from __future__ import annotations
 
@@ -38,7 +28,8 @@ _DATE_RE = re.compile(
     r"\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}"              # DD/MM/YYYY, DD-MM-YYYY
     r"|\d{4}-\d{2}-\d{2}"                             # YYYY-MM-DD
     r"|\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*[\s,]+\d{4}"  # 1st Oct, 2024
-    r"|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*\s+\d{1,2},?\s+\d{4}",  # Oct 1, 2024
+    r"|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*\s+\d{1,2},?\s+\d{4}"  # Oct 1, 2024
+    r"|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*\s+\d{4}",  # Mar 2025 (month+year)
     re.IGNORECASE,
 )
 _DIGITS_RE = re.compile(r"\d{2,}")
@@ -90,16 +81,8 @@ def _clean_value(s: str) -> str:
 # ══════════════════════════════════════════════════════════════
 
 class InvoiceExtractor(BaseExtractor):
-    """
-    Production-grade invoice field extractor with internal
-    confidence-based candidate ranking.
 
-    For every field the extractor:
-      1. Gathers candidates from GLiNER → spaCy → regex → heuristics
-      2. Scores each candidate (source base + quality adjustments)
-      3. Picks the highest-confidence value
-      4. Returns only the clean string (confidence is internal-only)
-    """
+
 
     def extract(self, context: dict[str, Any]) -> dict[str, Any]:
         text: str = context.get("text", "")
@@ -124,7 +107,23 @@ class InvoiceExtractor(BaseExtractor):
         result["total_amount"] = self._extract_total(text, spacy_ents, nuext_ents, layout_fields)
         result["line_items"] = self._extract_line_items(text, word_boxes, layout_fields)
         result["payment_info"] = self._extract_payment_info(text, nuext_ents)
-        result["payment_terms_days"] = fp.find_payment_terms(text) or ""
+
+        # Search for payment terms and recipient in both reconstructed and
+        # flat text — layout reconstruction may drop these sections
+        full_text = layout_fields.get("_flat_text", text)
+        search_texts = [text] if full_text == text else [text, full_text]
+        result["payment_terms_days"] = ""
+        for t in search_texts:
+            terms = fp.find_payment_terms(t)
+            if terms:
+                result["payment_terms_days"] = terms
+                break
+        result["recipient"] = ""
+        for t in search_texts:
+            recipient = fp.find_recipient(t)
+            if recipient:
+                result["recipient"] = recipient
+                break
 
         return result
 
@@ -145,7 +144,7 @@ class InvoiceExtractor(BaseExtractor):
         layout_vendor = layout_fields.get("vendor_name", "")
         if layout_vendor and _is_clean_ner(layout_vendor):
             candidates.append(Candidate(
-                _clean_value(layout_vendor), base_score("layout"), "layout"
+                _clean_value(layout_vendor), base_score("layout") + 0.05, "layout"
             ))
 
         # Detect if NuExtract swapped vendor/bill-to by checking context:
@@ -207,8 +206,37 @@ class InvoiceExtractor(BaseExtractor):
                 top, base_score("heuristic") + 0.10, "heuristic"
             ))
 
+        # Heuristic: also try flat text top-lines (layout may reorder)
+        flat_text = layout_fields.get("_flat_text", "")
+        if flat_text and flat_text != text:
+            flat_top = self._vendor_from_top_lines(flat_text)
+            if flat_top and flat_top != top:
+                candidates.append(Candidate(
+                    flat_top, base_score("heuristic"), "heuristic"
+                ))
+
+        # Heuristic: vendor name at the bottom of the document (some invoices
+        # place the company name in a footer section)
+        search_text = flat_text if flat_text else text
+        bottom = self._vendor_from_bottom_lines(search_text, bill_to_block)
+        if bottom:
+            candidates.append(Candidate(
+                bottom, base_score("heuristic") + 0.05, "heuristic_bottom"
+            ))
+
         # Apply field-specific adjustments
         candidates = [adjust_vendor_name(c) for c in candidates]
+
+        # Reject candidates that are just document labels (e.g. "INVOICE INV600820")
+        # or single-word tech/product brand names from item descriptions
+        _product_brands = {"intel", "amd", "nvidia", "logitech", "hp", "dell",
+                           "lenovo", "samsung", "apple", "microsoft", "cisco",
+                           "epson", "canon", "brother", "xerox", "asus", "acer"}
+        candidates = [
+            c for c in candidates
+            if not re.match(r"^INVOICE\b", c.value, re.IGNORECASE)
+            and c.value.lower().strip() not in _product_brands
+        ]
 
         logger.debug("vendor_name candidates: %s", candidates)
         return pick_best(candidates)
@@ -230,8 +258,59 @@ class InvoiceExtractor(BaseExtractor):
                 break
             if re.search(r"[£$€¥₹\u00a3]\s*\d", clean):
                 break
+            # Skip phone numbers, URLs, emails
+            if re.match(r"^(\+[\d\s\-()]+|https?://|www\.|.*@)", clean, re.IGNORECASE):
+                continue
             name_parts.append(clean)
         return " ".join(name_parts) if name_parts else ""
+
+    @staticmethod
+    def _vendor_from_bottom_lines(text: str, bill_to: str = "") -> str:
+
+
+        lines = [l.strip() for l in text.split("\n") if l.strip()]
+        bill_to_lower = bill_to.lower()
+
+        # Look for company-like names near "THANK YOU" or after payment section
+        thank_idx = None
+        for i, line in enumerate(lines):
+            if "thank you" in line.lower():
+                thank_idx = i
+                break
+
+        if thank_idx is not None:
+            # Check lines AFTER "THANK YOU" first (vendor name often follows)
+            search_range = lines[thank_idx + 1: thank_idx + 5]
+        else:
+            # Fallback: check last 10 lines
+            search_range = lines[-10:]
+
+        skip_lower = {"thank you", "thanks", "payment information", "payment details",
+                       "notes", "terms", "terms & conditions"}
+        for line in search_range:
+            lower = line.lower()
+            if lower in skip_lower:
+                continue
+            # Skip if it's the buyer (bill-to) name
+            if bill_to_lower and lower in bill_to_lower:
+                continue
+            # Skip URLs, emails, phone numbers, pure numbers, addresses
+            if re.match(r"^(\+[\d\s\-()]+|https?://|www\.|.*@|\d+$)", line, re.IGNORECASE):
+                continue
+            if re.search(r"[£$€¥₹\u00a3]\s*\d", line):
+                continue
+            # Skip short text, address-like lines (postcodes, street numbers)
+            if len(line) < 8:
+                continue
+            if re.match(r"^\d+\s", line):  # starts with number (address)
+                continue
+            if re.match(r"^[A-Z]{1,2}\d", line):  # postcode-like
+                continue
+            # Must be mostly letters
+            alpha = sum(1 for c in line if c.isalpha())
+            if alpha >= len(line) * 0.5 and alpha >= 5:
+                return line
+        return ""
 
     # ══════════════════════════════════════════════════════════
     #  VENDOR ADDRESS
@@ -252,7 +331,7 @@ class InvoiceExtractor(BaseExtractor):
                 _clean_value(layout_addr), base_score("layout"), "layout"
             ))
 
-        # GLiNER addresses (skip ones that overlap bill-to)
+        # NuExtract addresses (skip ones that overlap bill-to)
         for addr in nuext_ents.get("address", []):
             if not _looks_like_address(addr):
                 continue
@@ -318,7 +397,7 @@ class InvoiceExtractor(BaseExtractor):
                 _clean_value(layout_inv), base_score("layout"), "layout"
             ))
 
-        # GLiNER
+        # NuExtract
         for v in nuext_ents.get("invoice number", []):
             if _is_clean_ner(v) and _has_digits(v):
                 candidates.append(Candidate(
@@ -354,19 +433,22 @@ class InvoiceExtractor(BaseExtractor):
                 _clean_value(layout_po), base_score("layout"), "layout"
             ))
 
-        # GLiNER
+        # NuExtract
         for v in nuext_ents.get("purchase order number", []):
             if _is_clean_ner(v) and _has_digits(v):
                 candidates.append(Candidate(
                     _clean_value(v), base_score("nuextract"), "nuextract"
                 ))
 
-        # Regex
-        po = fp.find_po_number(text)
-        if po:
-            candidates.append(Candidate(
-                po, base_score("regex_context"), "regex_context"
-            ))
+        # Regex — search both reconstructed and flat text
+        flat_text = layout_fields.get("_flat_text", text)
+        for t in ([text, flat_text] if flat_text != text else [text]):
+            po = fp.find_po_number(t)
+            if po:
+                candidates.append(Candidate(
+                    po, base_score("regex_context"), "regex_context"
+                ))
+                break
 
         candidates = [adjust_invoice_number(c) for c in candidates]  # same rules
         logger.debug("po_number candidates: %s", candidates)
@@ -390,7 +472,7 @@ class InvoiceExtractor(BaseExtractor):
                 _clean_value(layout_date), base_score("layout"), "layout"
             ))
 
-        # GLiNER
+        # NuExtract
         for d in nuext_ents.get("date", []):
             if _looks_like_date(d):
                 candidates.append(Candidate(
@@ -436,19 +518,22 @@ class InvoiceExtractor(BaseExtractor):
                 _clean_value(layout_due), base_score("layout"), "layout"
             ))
 
-        # GLiNER
+        # NuExtract
         for d in nuext_ents.get("due date", []):
             if _looks_like_date(d):
                 candidates.append(Candidate(
                     _clean_value(d), base_score("nuextract"), "nuextract"
                 ))
 
-        # Regex
-        due = fp.find_due_date(text)
-        if due:
-            candidates.append(Candidate(
-                due, base_score("regex_context"), "regex_context"
-            ))
+        # Regex — search both reconstructed and flat text
+        flat_text = layout_fields.get("_flat_text", text)
+        for t in ([text, flat_text] if flat_text != text else [text]):
+            due = fp.find_due_date(t)
+            if due:
+                candidates.append(Candidate(
+                    due, base_score("regex_context"), "regex_context"
+                ))
+                break
 
         candidates = [adjust_date(c) for c in candidates]
         return pick_best(candidates)
@@ -460,7 +545,7 @@ class InvoiceExtractor(BaseExtractor):
     def _extract_currency(self, text: str, nuext_ents: dict) -> str:
         candidates: list[Candidate] = []
 
-        # GLiNER
+        # NuExtract
         for c in nuext_ents.get("currency", []):
             code = c.strip().upper()
             if code in ("GBP", "USD", "EUR", "JPY", "INR", "CAD", "AUD"):
@@ -558,7 +643,7 @@ class InvoiceExtractor(BaseExtractor):
                 _clean_value(layout_sub), base_score("layout"), "layout"
             ))
 
-        # GLiNER
+        # NuExtract
         for v in nuext_ents.get("subtotal", []):
             if _looks_like_money(v):
                 candidates.append(Candidate(
@@ -589,7 +674,7 @@ class InvoiceExtractor(BaseExtractor):
                 _clean_value(layout_tax), base_score("layout"), "layout"
             ))
 
-        # GLiNER
+        # NuExtract
         for v in nuext_ents.get("tax amount", []):
             if _looks_like_money(v):
                 candidates.append(Candidate(
@@ -610,12 +695,8 @@ class InvoiceExtractor(BaseExtractor):
         self, text: str, spacy_ents: dict, nuext_ents: dict,
         layout_fields: dict | None = None,
     ) -> str:
-        """
-        Total amount: gather all candidates, score, and pick best.
 
-        Uses pick_best_money which, for tied confidence, prefers the
-        numerically larger value (total is the largest figure on an invoice).
-        """
+
         candidates: list[Candidate] = []
         layout_fields = layout_fields or {}
 
@@ -626,7 +707,7 @@ class InvoiceExtractor(BaseExtractor):
                 _clean_value(layout_total), base_score("layout") + 0.10, "layout"
             ))
 
-        # GLiNER
+        # NuExtract
         for v in nuext_ents.get("total amount", []):
             if _looks_like_money(v):
                 candidates.append(Candidate(
@@ -664,12 +745,10 @@ class InvoiceExtractor(BaseExtractor):
         self, text: str, word_boxes: list[dict],
         layout_fields: dict | None = None,
     ) -> list[dict[str, str]]:
-        """
-        Collect line-item sets from multiple sources, score each set,
-        and return the best one.
-        """
+
+
         layout_fields = layout_fields or {}
-        scored_sets: list[tuple[float, list[dict[str, str]]]] = []
+        scored_sets: list[tuple[float, str, list[dict[str, str]]]] = []
 
         # Source 1: layout-derived table rows (block-level spatial extraction)
         layout_headers = layout_fields.get("_table_headers", [])
@@ -678,20 +757,36 @@ class InvoiceExtractor(BaseExtractor):
             layout_items = self._layout_rows_to_items(layout_headers, layout_rows)
             if layout_items:
                 score = self._score_line_item_set(layout_items, base_score("layout"))
-                scored_sets.append((score, layout_items))
+                scored_sets.append((score, "layout", layout_items))
+                logger.debug("line_items layout: %d items, score=%.2f, items=%s",
+                             len(layout_items), score, layout_items)
 
         # Source 2: text-based parsing (regex + newline-separated)
         text_items = fp.find_line_items_from_text(text)
         if text_items:
             score = self._score_line_item_set(text_items, base_score("text_table"))
-            scored_sets.append((score, text_items))
+            scored_sets.append((score, "text", text_items))
+            logger.debug("line_items text: %d items, score=%.2f", len(text_items), score)
+
+        # Source 2b: text-based parsing on flat text (layout reconstruction may
+        # lose table structure that the flat PDF text preserves)
+        flat_text = layout_fields.get("_flat_text", "")
+        if flat_text and flat_text != text:
+            flat_items = fp.find_line_items_from_text(flat_text)
+            if flat_items:
+                score = self._score_line_item_set(flat_items, base_score("text_table"))
+                scored_sets.append((score, "flat_text", flat_items))
+                logger.debug("line_items flat_text: %d items, score=%.2f, items=%s",
+                             len(flat_items), score, flat_items)
 
         # Source 3: OCR bounding-box table
         if word_boxes:
             ocr_items = extract_table_from_boxes(word_boxes)
             if ocr_items:
                 score = self._score_line_item_set(ocr_items, base_score("ocr_table"))
-                scored_sets.append((score, ocr_items))
+                scored_sets.append((score, "ocr", ocr_items))
+                logger.debug("line_items ocr: %d items, score=%.2f, items=%s",
+                             len(ocr_items), score, ocr_items)
 
         if not scored_sets:
             logger.warning("No line items could be extracted.")
@@ -699,22 +794,15 @@ class InvoiceExtractor(BaseExtractor):
 
         # Pick the set with highest aggregate score
         scored_sets.sort(key=lambda x: x[0], reverse=True)
-        best_score, best_items = scored_sets[0]
-        logger.debug("line_items: picked set with score=%.2f (%d items)",
-                      best_score, len(best_items))
+        best_score, best_source, best_items = scored_sets[0]
+        logger.debug("line_items: picked %s set with score=%.2f (%d items)",
+                      best_source, best_score, len(best_items))
         return self._clean_line_items(best_items)
 
     @staticmethod
     def _score_line_item_set(items: list[dict[str, str]], base: float) -> float:
-        """
-        Score an entire set of line items.
 
-        Boosts for:
-          - More items (broader coverage)
-          - Items with all 4 fields populated
-          - Quantities that parse as integers
-          - Amounts with currency symbols
-        """
+
         if not items:
             return 0.0
 
@@ -755,18 +843,67 @@ class InvoiceExtractor(BaseExtractor):
 
     @staticmethod
     def _clean_line_items(items: list[dict[str, str]]) -> list[dict[str, str]]:
-        cleaned: list[dict[str, str]] = []
+        # Summary/tax labels that should never appear as line items
+        _skip_exact = {"total", "sub-total", "subtotal", "tax", "vat", "gst",
+                       "discount", "grand total", "net", "balance", "amount due"}
+        _skip_starts = ("total amount", "vat ", "vat(", "sales tax",
+                        "grand total", "tax ", "tax(", "tax:")
+
+        # First pass: filter out summary/tax rows
+        filtered: list[dict[str, str]] = []
         for item in items:
+            desc = item.get("item", "").strip()
+            desc_lower = desc.lower().rstrip(":")
+            if desc_lower in _skip_exact:
+                continue
+            if any(desc_lower.startswith(p) for p in _skip_starts):
+                continue
+            filtered.append(item)
+
+        # Second pass: merge rows that have no numeric data (quantity, unit_price,
+        # amount all empty) with the next row that does — the empty row is a
+        # title/header and the following row is its description + amounts.
+        merged: list[dict[str, str]] = []
+        i = 0
+        while i < len(filtered):
+            item = filtered[i]
+            has_data = any(
+                item.get(f, "").strip()
+                for f in ("quantity", "unit_price", "amount")
+            )
+            if not has_data and i + 1 < len(filtered):
+                next_item = filtered[i + 1]
+                # Merge: use current item's description as the name,
+                # append next item's description, take next item's numbers
+                combined_desc = item.get("item", "").strip()
+                next_desc = next_item.get("item", "").strip()
+                if next_desc:
+                    combined_desc = f"{combined_desc} - {next_desc}"
+                merged.append({
+                    "item": combined_desc,
+                    "quantity": next_item.get("quantity", ""),
+                    "unit_price": next_item.get("unit_price", ""),
+                    "amount": next_item.get("amount", ""),
+                })
+                i += 2  # skip both rows
+            else:
+                merged.append(item)
+                i += 1
+
+        # Third pass: clean quantity values
+        cleaned: list[dict[str, str]] = []
+        for item in merged:
+            desc = item.get("item", "").strip()
             qty = item.get("quantity", "").strip()
             qty = re.sub(r"[£$€¥₹\u00a3]", "", qty).strip()
             try:
                 qty_int = int(float(qty.replace(",", "")))
                 if qty_int > 10000:
-                    logger.debug("Suspicious quantity %s for '%s'", qty, item.get("item"))
+                    logger.debug("Suspicious quantity %s for '%s'", qty, desc)
             except (ValueError, TypeError):
                 qty_int = None
             cleaned.append({
-                "item": item.get("item", "").strip(),
+                "item": desc,
                 "quantity": str(qty_int) if qty_int is not None else qty,
                 "unit_price": item.get("unit_price", "").strip(),
                 "amount": item.get("amount", "").strip(),
@@ -777,10 +914,8 @@ class InvoiceExtractor(BaseExtractor):
     def _layout_rows_to_items(
         headers: list[str], rows: list[list[str]],
     ) -> list[dict[str, str]]:
-        """
-        Convert layout-derived table (headers + row cells) into
-        the standard line-item dict format.
-        """
+
+
         # Map header names to our standard field names
         header_map: dict[str, str] = {}
         desc_keys = {"description", "item", "particular", "particulars",
@@ -792,6 +927,7 @@ class InvoiceExtractor(BaseExtractor):
 
         for i, h in enumerate(headers):
             h_lower = h.strip().lower()
+            # Exact match first
             if h_lower in desc_keys:
                 header_map[i] = "item"
             elif h_lower in qty_keys:
@@ -800,6 +936,16 @@ class InvoiceExtractor(BaseExtractor):
                 header_map[i] = "unit_price"
             elif h_lower in amount_keys:
                 header_map[i] = "amount"
+            else:
+                # Substring match for compound headers (e.g. "Item Description")
+                if any(kw in h_lower for kw in desc_keys):
+                    header_map[i] = "item"
+                elif any(kw in h_lower for kw in qty_keys):
+                    header_map[i] = "quantity"
+                elif any(kw in h_lower for kw in price_keys):
+                    header_map[i] = "unit_price"
+                elif any(kw in h_lower for kw in amount_keys):
+                    header_map[i] = "amount"
 
         if "item" not in header_map.values():
             # Can't identify description column – fall back
@@ -807,6 +953,9 @@ class InvoiceExtractor(BaseExtractor):
                 header_map = {0: "item", 1: "quantity", 2: "unit_price"}
                 if len(headers) >= 4:
                     header_map[3] = "amount"
+            elif len(headers) == 2:
+                # 2-column table: description + amount
+                header_map = {0: "item", 1: "amount"}
 
         items: list[dict[str, str]] = []
         for row in rows:
@@ -839,7 +988,7 @@ class InvoiceExtractor(BaseExtractor):
             if bank:
                 info["bank"] = bank.group(1).strip().split("\n")[0].strip()
 
-        # Account number: GLiNER → regex
+        # Account number: NuExtract → regex
         acct_candidates: list[Candidate] = []
         for ba in nuext_ents.get("bank account", []):
             if _has_digits(ba) and _is_clean_ner(ba):
@@ -872,7 +1021,7 @@ class InvoiceExtractor(BaseExtractor):
             if sort_code:
                 info["sort_code"] = sort_code.group(1).strip()
 
-        # Phone / email from GLiNER
+        # Phone / email from NuExtract
         for phone in nuext_ents.get("phone number", []):
             if _has_digits(phone) and _is_clean_ner(phone):
                 info["phone"] = _clean_value(phone)

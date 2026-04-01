@@ -1,8 +1,3 @@
-"""
-Lazy-loaded NLP model singletons.
-
-- spaCy → loaded eagerly on first import
-"""
 
 from __future__ import annotations
 

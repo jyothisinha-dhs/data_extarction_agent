@@ -1,9 +1,3 @@
-"""
-Table extraction from OCR bounding boxes.
-
-Groups word boxes into rows (by Y position) and columns (by X alignment),
-then maps columns to invoice line-item fields.
-"""
 
 from __future__ import annotations
 
@@ -21,17 +15,8 @@ def extract_table_from_boxes(
     y_tolerance: int = LINE_ITEM_ROW_Y_TOLERANCE,
     x_gap: int = LINE_ITEM_COL_X_GAP,
 ) -> list[dict[str, str]]:
-    """
-    Build structured line items from OCR word bounding boxes.
 
-    Steps
-    -----
-    1. Sort boxes by Y then X.
-    2. Group into rows – words whose Y midpoints are within *y_tolerance*.
-    3. Within each row, cluster words into columns using *x_gap*.
-    4. Identify the header row to determine column mapping.
-    5. Parse data rows into line-item dicts.
-    """
+
     if not word_boxes:
         return []
 
@@ -100,10 +85,8 @@ _HEADER_KEYWORDS = {
 def _find_header(
     text_rows: list[list[str]],
 ) -> tuple[Optional[int], Optional[dict[str, int]]]:
-    """
-    Scan rows for a header row that maps columns to line-item fields.
-    Returns (header_row_index, {field_name: column_index}) or (None, None).
-    """
+
+
     for idx, row in enumerate(text_rows):
         col_map: dict[str, int] = {}
         for col_idx, cell in enumerate(row):
@@ -123,21 +106,42 @@ def _find_header(
 # ── Data row parsing ──────────────────────────────────────────
 
 _MONEY_RE = re.compile(r"[£$€¥₹]?\s*[\d,]+\.?\d*")
-_SKIP_LABELS = {"total", "sub-total", "subtotal", "tax", "vat", "discount",
-                "shipping", "grand total", "net", "balance"}
+_PHONE_RE = re.compile(
+    r"(?:\+\d{1,3}[\s\-]?)?"
+    r"(?:\(?\d{2,5}\)?[\s\-]?)?"
+    r"\d{3,4}[\s\-]\d{3,4}"
+    r"(?:[\s\-]\d{2,4})?",
+)
+_SKIP_LABELS = {"total", "sub-total", "subtotal", "tax", "vat", "gst", "discount",
+                "shipping", "freight", "grand total", "net", "balance", "total amount",
+                "amount due", "vat (20%)", "vat (10%)", "vat (5%)"}
 
 
 def _parse_data_row(
     row_cells: list[str],
     col_map: dict[str, int],
 ) -> Optional[dict[str, str]]:
-    """Parse a single data row using the column map."""
+
+
     item_idx = col_map.get("item")
     if item_idx is None or item_idx >= len(row_cells):
         return None
 
     description = row_cells[item_idx].strip()
-    if not description or description.lower() in _SKIP_LABELS:
+    desc_lower = description.lower().rstrip(":")
+    if not description or desc_lower in _SKIP_LABELS:
+        return None
+
+    # Skip lines starting with summary/payment keywords
+    _skip_starts = ("total amount", "vat ", "vat(", "sales tax", "grand total",
+                    "tax ", "tax(", "tax:",
+                    "account no", "account number", "sort code", "iban",
+                    "swift", "bic", "bank", "payment")
+    if any(desc_lower.startswith(prefix) for prefix in _skip_starts):
+        return None
+
+    # Skip phone numbers mistakenly parsed as line items
+    if description.startswith("+") or _PHONE_RE.fullmatch(description):
         return None
 
     result: dict[str, str] = {"item": description}
@@ -156,5 +160,11 @@ def _parse_data_row(
     )
     if not has_number:
         return None
+
+    # Reject rows where numeric fields contain phone numbers
+    for f in ("quantity", "unit_price", "amount"):
+        val = result.get(f, "").strip()
+        if val and (val.startswith("+") or _PHONE_RE.fullmatch(val)):
+            return None
 
     return result

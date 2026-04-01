@@ -1,28 +1,16 @@
-"""
-Detect and validate incoming file types for the invoice pipeline.
-"""
 
 import os
 from ext_data.config import SUPPORTED_EXTENSIONS, MAX_FILE_SIZE_MB
 
 
 class FileDetector:
-    """Identifies whether a file is a supported invoice document."""
+
+
 
     @staticmethod
     def detect(file_path: str) -> str:
-        """
-        Validate the file and return its normalised extension.
 
-        Returns
-        -------
-        str
-            One of 'pdf', 'docx'.
 
-        Raises
-        ------
-        FileNotFoundError, ValueError
-        """
         if not os.path.isfile(file_path):
             raise FileNotFoundError(f"File not found: {file_path}")
 

@@ -1,6 +1,3 @@
-"""
-Extraction engine – orchestrates NER models + regex + invoice extractor.
-"""
 
 from __future__ import annotations
 
@@ -15,9 +12,8 @@ logger = logging.getLogger(__name__)
 
 
 class ExtractionEngine:
-    """
-    Combine multiple NER sources and delegate to the InvoiceExtractor.
-    """
+
+
 
     def __init__(self) -> None:
         self._invoice_extractor = InvoiceExtractor()
@@ -28,23 +24,8 @@ class ExtractionEngine:
         word_boxes: list[dict] | None = None,
         layout_fields: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """
-        Execute the full extraction pipeline.
 
-        Parameters
-        ----------
-        text : str
-            Raw document text.
-        word_boxes : list[dict], optional
-            OCR bounding boxes (from run_ocr_with_boxes).
-        layout_fields : dict, optional
-            Spatially-derived fields from block-level PDF extraction.
 
-        Returns
-        -------
-        dict
-            Structured invoice data.
-        """
         if not text.strip():
             logger.warning("Empty text passed to ExtractionEngine.")
             return {"document_type": "invoice", "error": "No text could be extracted"}

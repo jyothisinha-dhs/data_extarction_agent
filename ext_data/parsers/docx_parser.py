@@ -1,21 +1,16 @@
-"""
-DOCX text and table extraction using python-docx.
-"""
 
 from docx import Document
 from io import BytesIO
 
 
 class DOCXParser:
-    """Extract text and tables from .docx files."""
+
+
 
     @staticmethod
     def extract_text(file_path: str) -> str:
-        """
-        Extract all paragraph text and table content from a DOCX file.
 
-        Tables are rendered as pipe-delimited rows.
-        """
+
         doc = Document(file_path)
         parts: list[str] = []
 
@@ -33,7 +28,8 @@ class DOCXParser:
 
     @staticmethod
     def extract_from_bytes(data: bytes) -> str:
-        """Extract text from raw DOCX bytes."""
+
+
         doc = Document(BytesIO(data))
         parts: list[str] = []
 
@@ -51,10 +47,8 @@ class DOCXParser:
 
     @staticmethod
     def extract_tables(file_path: str) -> list[list[list[str]]]:
-        """
-        Return tables as a list of tables, each table being a list of rows,
-        each row a list of cell strings.
-        """
+
+
         doc = Document(file_path)
         tables: list[list[list[str]]] = []
         for table in doc.tables:

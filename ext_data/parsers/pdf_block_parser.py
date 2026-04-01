@@ -1,12 +1,3 @@
-"""
-Block-level PDF text extraction using PyMuPDF get_text("dict").
-
-Returns text lines with spatial coordinates (x/y bounding boxes),
-enabling layout-aware reconstruction of multi-column invoices.
-Unlike get_text("text"), this preserves the spatial relationship
-between text elements so we can separate left/right columns and
-keep table rows intact.
-"""
 
 from __future__ import annotations
 
@@ -18,7 +9,8 @@ import fitz  # PyMuPDF
 
 @dataclass
 class TextBlock:
-    """A single line of text with its bounding box on the page."""
+
+
 
     text: str
     x0: float
@@ -55,7 +47,8 @@ class TextBlock:
 
 
 def _collapse_spaced_text(text: str) -> str:
-    """Collapse spaced-out chars: 'I N V O I C E' → 'INVOICE'."""
+
+
     def _collapse(m: re.Match) -> str:
         return m.group(0).replace(" ", "")
 
@@ -76,22 +69,13 @@ def _clean_block_text(text: str) -> str:
 
 
 class PDFBlockParser:
-    """Extract text blocks with spatial coordinates from digital PDFs."""
+
+
 
     @staticmethod
     def extract_blocks(file_path: str) -> list[TextBlock]:
-        """
-        Extract all text lines with bounding-box coordinates.
 
-        Uses ``page.get_text("dict")`` which returns a hierarchy of
-        blocks → lines → spans.  We flatten to line-level TextBlock
-        objects, combining all spans within each line.
 
-        Returns
-        -------
-        list[TextBlock]
-            Sorted by (page, y0, x0).
-        """
         blocks: list[TextBlock] = []
 
         with fitz.open(file_path) as doc:
@@ -128,7 +112,8 @@ class PDFBlockParser:
 
     @staticmethod
     def page_width(file_path: str) -> float:
-        """Return the width of the first page in points."""
+
+
         with fitz.open(file_path) as doc:
             if doc.page_count > 0:
                 return doc[0].rect.width

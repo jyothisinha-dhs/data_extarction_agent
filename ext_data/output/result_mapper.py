@@ -1,12 +1,3 @@
-"""
-Map internal extraction results to the target output schemas.
-
-Produces two dicts:
-  1. Invoice-level fields  -> (invoice_name)_invoice.json
-  2. Line-item-level fields -> (invoice_name)_line_items.json
-
-Fields that have no extracted value are left as empty strings.
-"""
 
 from __future__ import annotations
 
@@ -18,7 +9,8 @@ from typing import Any
 # ── Helpers ──────────────────────────────────────────────────
 
 def _parse_numeric(val: str) -> str:
-    """Strip currency symbols, return clean numeric string or ''."""
+
+
     if not val:
         return ""
     cleaned = re.sub(r"[£$€¥₹\u00a3\s]", "", val).strip()
@@ -32,7 +24,8 @@ def _parse_numeric(val: str) -> str:
 
 
 def _compute_tax_percent(subtotal: str, tax: str) -> str:
-    """Derive tax percentage from subtotal and tax amounts."""
+
+
     try:
         sub_val = float(_parse_numeric(subtotal))
         tax_val = float(_parse_numeric(tax))
@@ -56,11 +49,14 @@ _DATE_FORMATS = [
     "%d %B, %Y",         # 1 October, 2024
     "%B %d, %Y",         # September 27, 2024
     "%b %d, %Y",         # Sep 27, 2024
+    "%B %Y",             # March 2025 (month + year only, defaults to 1st)
+    "%b %Y",             # Mar 2025
 ]
 
 
 def _parse_date(date_str: str) -> datetime | None:
-    """Try to parse a date string in common invoice formats."""
+
+
     if not date_str:
         return None
 
@@ -74,11 +70,27 @@ def _parse_date(date_str: str) -> datetime | None:
             return datetime.strptime(cleaned, fmt)
         except ValueError:
             continue
+
+    # Handle invalid day-of-month (e.g. "31 April 2025") by clamping to last day
+    m = re.match(r"(\d{1,2})\s+(\w+)\s+(\d{4})", cleaned)
+    if m:
+        import calendar
+        day, month_str, year_str = int(m.group(1)), m.group(2), int(m.group(3))
+        for mfmt in ("%B", "%b"):
+            try:
+                month_num = datetime.strptime(month_str, mfmt).month
+                max_day = calendar.monthrange(year_str, month_num)[1]
+                clamped_day = min(day, max_day)
+                return datetime(year_str, month_num, clamped_day)
+            except ValueError:
+                continue
+
     return None
 
 
 def _format_date(dt: datetime, original: str) -> str:
-    """Format a datetime back to the same style as the original date string."""
+
+
     if "/" in original:
         return dt.strftime("%d/%m/%Y")
     if "-" in original and re.match(r"\d{4}-", original):
@@ -89,7 +101,8 @@ def _format_date(dt: datetime, original: str) -> str:
 
 
 def _normalize_date(date_str: str) -> str:
-    """Normalize any date string to DD/MM/YYYY format, or '' if unparseable."""
+
+
     parsed = _parse_date(date_str)
     if parsed is None:
         return ""
@@ -97,7 +110,8 @@ def _normalize_date(date_str: str) -> str:
 
 
 def _default_due_date(invoice_date: str, days: int = 90) -> str:
-    """Return invoice_date + days in DD/MM/YYYY format, or '' if unparseable."""
+
+
     parsed = _parse_date(invoice_date)
     if parsed is None:
         return ""
@@ -108,14 +122,21 @@ def _default_due_date(invoice_date: str, days: int = 90) -> str:
 # ── Invoice mapping ─────────────────────────────────────────
 
 def map_invoice(result: dict[str, Any]) -> dict[str, str]:
-    """
-    Map extraction result to invoice-level output schema.
-
-    All 28 fields are always present; missing values are "".
-    """
     subtotal = result.get("subtotal", "")
     tax = result.get("tax", "")
     total = result.get("total_amount", "")
+
+    # Derive subtotal from total - tax if missing
+    if not subtotal and total and tax:
+        try:
+            total_val = float(_parse_numeric(total))
+            tax_val = float(_parse_numeric(tax))
+            derived = total_val - tax_val
+            if derived > 0:
+                subtotal = f"{derived:.2f}"
+        except (ValueError, ZeroDivisionError):
+            pass
+
     tax_pct = _compute_tax_percent(subtotal, tax)
 
     invoice_date_raw = result.get("invoice_date", "")
@@ -134,9 +155,25 @@ def map_invoice(result: dict[str, Any]) -> dict[str, str]:
     # Payment terms: only populate if explicitly mentioned in the invoice
     payment_terms = f"Net {terms_days}" if terms_days else ""
 
-    # Buyer: extract company name from bill_to (first part before comma/address)
+    # Buyer: extract company name from bill_to (first part before comma/address),
+    # fall back to recipient if bill_to is empty
     bill_to = result.get("bill_to", "")
+    recipient = result.get("recipient", "")
     buyer_name = bill_to.split(",")[0].strip() if bill_to else ""
+
+    # Reject buyer_name if it's a label or contains metadata instead of a name
+    _label_words = {"invoice", "bill", "billed", "to", "bill to", "billed to",
+                    "invoice to", "receipt", "statement"}
+    buyer_lower = buyer_name.lower().strip()
+    if buyer_lower in _label_words:
+        buyer_name = ""
+    # Reject if it starts with metadata labels (e.g. "PURCHASE ORDER: 502110")
+    elif re.match(r"^(purchase\s*order|po\s*(?:no|number|#|id|ref)?|invoice\s*(?:no|number|#)?)\s*[:\s]",
+                  buyer_lower):
+        buyer_name = ""
+
+    if not buyer_name and recipient:
+        buyer_name = recipient.split(",")[0].strip()
 
     return {
         "invoice_id": result.get("invoice_number", ""),
@@ -175,11 +212,8 @@ def map_invoice(result: dict[str, Any]) -> dict[str, str]:
 def map_line_items(
     result: dict[str, Any],
 ) -> list[dict[str, str]]:
-    """
-    Map extraction result to line-item output schema.
 
-    Each line item gets all 14 fields; missing values are "".
-    """
+
     invoice_id = result.get("invoice_number", "")
     po_id = result.get("po_number", "")
     items = result.get("line_items", [])
@@ -187,6 +221,19 @@ def map_line_items(
     # Derive invoice-level tax percent for per-line computation
     subtotal = result.get("subtotal", "")
     tax = result.get("tax", "")
+    total = result.get("total_amount", "")
+
+    # Derive subtotal from total - tax if missing
+    if not subtotal and total and tax:
+        try:
+            total_val = float(_parse_numeric(total))
+            tax_val = float(_parse_numeric(tax))
+            derived = total_val - tax_val
+            if derived > 0:
+                subtotal = f"{derived:.2f}"
+        except (ValueError, ZeroDivisionError):
+            pass
+
     tax_pct = _compute_tax_percent(subtotal, tax)
 
     mapped: list[dict[str, str]] = []
@@ -194,6 +241,10 @@ def map_line_items(
         unit_price = item.get("unit_price", "")
         quantity = item.get("quantity", "")
         line_total = item.get("amount", "")
+
+        # If single line item with no amount, use subtotal as line total
+        if not line_total and len(items) == 1 and subtotal:
+            line_total = subtotal
 
         # Compute per-line tax and total with tax
         line_tax = ""

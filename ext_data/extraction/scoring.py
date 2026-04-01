@@ -1,16 +1,3 @@
-"""
-Internal confidence scoring and candidate ranking.
-
-This module is used ONLY internally to improve extraction accuracy.
-Confidence scores and source tags NEVER appear in the final output.
-
-Usage:
-    candidates = [
-        Candidate("Perry Ltd", 0.85, "gliner"),
-        Candidate("PERRY", 0.55, "heuristic"),
-    ]
-    best = pick_best(candidates)   # → "Perry Ltd"
-"""
 
 from __future__ import annotations
 
@@ -38,18 +25,8 @@ SOURCE_BASE_SCORES: dict[str, float] = {
 
 @dataclass
 class Candidate:
-    """
-    A single extraction candidate for a field.
 
-    Attributes
-    ----------
-    value : str
-        The extracted value (cleaned).
-    confidence : float
-        Internal confidence score in [0, 1].
-    source : str
-        Tag identifying the extraction method.
-    """
+
     value: str
     confidence: float
     source: str
@@ -76,7 +53,8 @@ _DATE_SHORT_RE = re.compile(r"\d{1,2}[/\-]\d{1,2}[/\-]\d{2}")
 
 
 def adjust_vendor_name(c: Candidate) -> Candidate:
-    """Apply vendor-name-specific confidence adjustments."""
+
+
     v = c.value.strip()
     conf = c.confidence
 
@@ -103,7 +81,8 @@ def adjust_vendor_name(c: Candidate) -> Candidate:
 
 
 def adjust_invoice_number(c: Candidate) -> Candidate:
-    """Apply invoice-number-specific confidence adjustments."""
+
+
     v = c.value.strip()
     conf = c.confidence
 
@@ -131,7 +110,8 @@ def adjust_invoice_number(c: Candidate) -> Candidate:
 
 
 def adjust_date(c: Candidate) -> Candidate:
-    """Apply date-specific confidence adjustments."""
+
+
     v = c.value.strip()
     conf = c.confidence
 
@@ -149,11 +129,23 @@ def adjust_date(c: Candidate) -> Candidate:
     if re.search(r"[a-zA-Z]{4,}", v):
         conf -= 0.10
 
+    # Validate numeric date components — reject impossible dates
+    # (e.g., "20-36-44" where month=36 is the sort code, not a date)
+    numeric_date = re.match(r"^(\d{1,2})[/\-](\d{1,2})[/\-](\d{2,4})$", v)
+    if numeric_date:
+        d, m, y = int(numeric_date.group(1)), int(numeric_date.group(2)), int(numeric_date.group(3))
+        if m > 12 or d > 31 or (m == 0 or d == 0):
+            conf -= 0.50  # invalid date → heavy penalty
+        # Also reject 2-digit years that look like sort codes (e.g., 44)
+        if y < 100 and y > 50:
+            conf -= 0.20
+
     return Candidate(c.value, _clamp(conf), c.source)
 
 
 def adjust_money(c: Candidate) -> Candidate:
-    """Apply monetary-amount-specific confidence adjustments."""
+
+
     v = c.value.strip()
     conf = c.confidence
 
@@ -178,7 +170,8 @@ def adjust_money(c: Candidate) -> Candidate:
 
 
 def adjust_address(c: Candidate) -> Candidate:
-    """Apply address-specific confidence adjustments."""
+
+
     v = c.value.strip()
     conf = c.confidence
 
@@ -204,7 +197,8 @@ def adjust_address(c: Candidate) -> Candidate:
 
 
 def adjust_line_item(c: Candidate) -> Candidate:
-    """Apply line-item-specific confidence adjustments."""
+
+
     conf = c.confidence
     # Line items are stored as the source tag; the value is the entire row.
     # This is applied at the set level, not individual fields.
@@ -216,14 +210,6 @@ def adjust_line_item(c: Candidate) -> Candidate:
 # ══════════════════════════════════════════════════════════════
 
 def pick_best(candidates: list[Candidate]) -> str:
-    """
-    Select the best value from a list of scored candidates.
-
-    Returns
-    -------
-    str
-        The value of the highest-confidence candidate, or "" if empty.
-    """
     if not candidates:
         return ""
 
@@ -247,12 +233,6 @@ def pick_best(candidates: list[Candidate]) -> str:
 
 
 def pick_best_money(candidates: list[Candidate]) -> str:
-    """
-    Pick the best monetary candidate.
-
-    For "total_amount" specifically, when confidence scores are close,
-    prefer the numerically larger value (invoices: total > subtotal > line items).
-    """
     if not candidates:
         return ""
 
@@ -290,5 +270,6 @@ def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
 
 
 def base_score(source: str) -> float:
-    """Look up the base confidence for an extraction source."""
+
+
     return SOURCE_BASE_SCORES.get(source, 0.50)

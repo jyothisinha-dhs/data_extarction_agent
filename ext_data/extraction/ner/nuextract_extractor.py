@@ -1,10 +1,3 @@
-"""
-Named-entity extraction via NuExtract 3.8B (running locally on Ollama).
-
-NuExtract is a structured extraction model that takes a JSON template
-and fills in values from the input text.  It replaces GLiNER for
-domain-specific labels (invoice number, PO number, etc.).
-"""
 
 from __future__ import annotations
 
@@ -62,21 +55,6 @@ _LABEL_MAP = {
 
 
 def extract_entities(text: str, labels: list[str] | None = None) -> dict[str, list[str]]:
-    """
-    Run NuExtract via local Ollama on *text*.
-
-    Parameters
-    ----------
-    text : str
-        Raw document text.
-    labels : list[str], optional
-        Unused — kept for API compatibility with the old GLiNER interface.
-
-    Returns
-    -------
-    dict
-        label → deduplicated list of extracted values.
-    """
     chunks = _split_text(text, max_chars=3000)
     entities: dict[str, list[str]] = {}
 
@@ -107,10 +85,6 @@ def extract_entities(text: str, labels: list[str] | None = None) -> dict[str, li
 
 
 def _call_nuextract(text: str) -> dict:
-    """
-    Call the NuExtract model via Ollama's local /api/generate endpoint.
-    No API key required — Ollama runs entirely on localhost.
-    """
     template_str = json.dumps(INVOICE_TEMPLATE, indent=2)
 
     prompt = f"""<|input|>
@@ -141,7 +115,8 @@ def _call_nuextract(text: str) -> dict:
 
 
 def _parse_response(raw: str) -> dict:
-    """Parse NuExtract's JSON response, handling common quirks."""
+
+
     try:
         return json.loads(raw)
     except json.JSONDecodeError:
@@ -169,7 +144,8 @@ def _parse_response(raw: str) -> dict:
 
 
 def _split_text(text: str, max_chars: int = 3000) -> list[str]:
-    """Split text into roughly *max_chars*-sized chunks at line boundaries."""
+
+
     lines = text.split("\n")
     chunks: list[str] = []
     current: list[str] = []

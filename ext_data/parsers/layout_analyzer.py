@@ -1,23 +1,3 @@
-"""
-Spatial layout analysis for invoice PDFs.
-
-Takes text blocks with (x, y) coordinates and reconstructs the document
-structure by:
-  - Grouping blocks into visual rows (same Y position)
-  - Detecting left/right column layout in the header area
-  - Identifying table regions via header keywords
-  - Extracting table rows with columns aligned by X position
-  - Pairing label → value in totals/footer sections
-
-Produces two outputs:
-  1. **reconstructed_text** – a layout-aware text string where columns
-     are properly separated (not interleaved) so downstream regex and
-     NER work correctly.
-  2. **layout_fields** – structured dict of spatially-derived field
-     values (vendor zone, bill-to zone, table rows, totals, etc.)
-     that can feed into the confidence-scoring pipeline as a high-
-     reliability candidate source.
-"""
 
 from __future__ import annotations
 
@@ -63,7 +43,8 @@ _MONEY_RE = re.compile(rf"{_CURR}\s*[\d,]+\.?\d*")
 
 @dataclass
 class LayoutRow:
-    """A visual row of text blocks at approximately the same Y position."""
+
+
 
     blocks: list[TextBlock] = field(default_factory=list)
 
@@ -96,7 +77,8 @@ class LayoutRow:
 
 @dataclass
 class InvoiceLayout:
-    """Structured output from layout analysis."""
+
+
 
     # Zone text (list of lines per zone)
     vendor_zone: list[str] = field(default_factory=list)
@@ -126,12 +108,6 @@ def _group_into_rows(
     blocks: list[TextBlock],
     y_tolerance: float = ROW_Y_TOLERANCE,
 ) -> list[LayoutRow]:
-    """
-    Group blocks into rows by Y proximity.
-
-    Blocks whose y0 values are within *y_tolerance* points are
-    considered to be on the same visual row.
-    """
     if not blocks:
         return []
 
@@ -150,17 +126,27 @@ def _group_into_rows(
 
 
 def _is_table_header_row(row: LayoutRow) -> bool:
-    """Check if a row contains enough table header keywords."""
+
+
     matches = 0
     for block in row.blocks:
-        if block.text.strip().lower() in TABLE_HEADER_KEYWORDS:
+        block_lower = block.text.strip().lower()
+        # Exact match
+        if block_lower in TABLE_HEADER_KEYWORDS:
             matches += 1
+            continue
+        # Substring match: "item description" contains "item" and "description"
+        for kw in TABLE_HEADER_KEYWORDS:
+            if kw in block_lower:
+                matches += 1
+                break
     # Need at least 2 header keywords (e.g. "Description" + "Qty")
     return matches >= 2
 
 
 def _has_label(text: str, keywords: set[str]) -> Optional[str]:
-    """Check if text starts with a known label keyword. Return the keyword."""
+
+
     lower = text.strip().lower().rstrip(":")
     for kw in keywords:
         if lower.startswith(kw):
@@ -169,10 +155,8 @@ def _has_label(text: str, keywords: set[str]) -> Optional[str]:
 
 
 def _detect_page_mid(blocks: list[TextBlock], page_width: float) -> float:
-    """
-    Detect the column divider by finding the largest horizontal gap
-    in the top portion of the page. Falls back to page center.
-    """
+
+
     # Use blocks from the top third of the page
     if not blocks:
         return page_width / 2
@@ -204,16 +188,8 @@ def _detect_page_mid(blocks: list[TextBlock], page_width: float) -> float:
 
 
 class LayoutAnalyzer:
-    """
-    Analyze spatial layout of invoice text blocks.
 
-    Usage::
 
-        from ext_data.parsers.pdf_block_parser import PDFBlockParser
-        blocks = PDFBlockParser.extract_blocks("invoice.pdf")
-        page_w = PDFBlockParser.page_width("invoice.pdf")
-        layout = LayoutAnalyzer().analyze(blocks, page_w)
-    """
 
     def analyze(
         self,
@@ -271,21 +247,18 @@ class LayoutAnalyzer:
         page_mid: float,
         layout: InvoiceLayout,
     ) -> None:
-        """
-        Split the header area into left column (vendor) and right column
-        (bill-to / invoice details). Also extract labelled fields.
 
-        Filters out lines that are header fields (Invoice No, Date, PO)
-        and title words ("INVOICE") from the vendor zone.
-        """
-        left_lines: list[str] = []
+
+        left_lines_before_bt: list[str] = []
+        left_lines_after_bt: list[str] = []
         right_lines: list[str] = []
         bill_to_label_side: str | None = None  # "left" or "right"
+        bill_to_found = False  # track whether we've passed the bill-to label
 
         # Lines to exclude from vendor zone (titles and field labels)
         _skip_vendor = re.compile(
             r"^(invoice|bill|receipt|statement|tax\s*invoice|credit\s*note"
-            r"|invoice\s*no|inv\s*no|p\.?o\.?\s*no|date|due\s*date"
+            r"|invoice\s*no|inv\s*no|p\.?o\.?\s*(?:no|ref)|date|due\s*date"
             r"|purchase\s*order)",
             re.IGNORECASE,
         )
@@ -313,6 +286,7 @@ class LayoutAnalyzer:
                         bill_to_label_side = "left"
                     else:
                         bill_to_label_side = "right"
+                    bill_to_found = True
                     break
 
             # For rows with a bill-to label, extract non-label content
@@ -320,7 +294,8 @@ class LayoutAnalyzer:
             full = row.full_text.lower()
             if _has_label(full, BILL_TO_KEYWORDS):
                 _header_field_labels = re.compile(
-                    r"^(invoice\s*no|inv\s*no|p\.?o\.?\s*no|date|po\s*no)",
+                    r"^(invoice\s*no|inv\s*no|p\.?o\.?\s*no|date|po\s*no"
+                    r"|po\s*ref)",
                     re.IGNORECASE,
                 )
                 for block in row.left_blocks:
@@ -335,7 +310,7 @@ class LayoutAnalyzer:
                     if any(val and val == bt for val in layout.header_fields.values()):
                         continue
                     if block.mid_x < page_mid:
-                        left_lines.append(bt)
+                        left_lines_after_bt.append(bt)
                     else:
                         right_lines.append(bt)
                 continue
@@ -344,7 +319,10 @@ class LayoutAnalyzer:
             if left_text and not extracted_field:
                 stripped = left_text.strip()
                 if not _skip_vendor.match(stripped) and not _date_line.match(stripped):
-                    left_lines.append(left_text)
+                    if bill_to_found and bill_to_label_side == "left":
+                        left_lines_after_bt.append(left_text)
+                    else:
+                        left_lines_before_bt.append(left_text)
                 elif _date_line.match(stripped):
                     if "invoice_date" not in layout.header_fields:
                         dates = re.findall(
@@ -356,16 +334,22 @@ class LayoutAnalyzer:
                             layout.header_fields["invoice_date"] = stripped
 
             if right_text and not extracted_field:
+                stripped_right = right_text.strip()
                 # Skip right-side text that's already captured as a header field value
                 skip_right = False
                 for val in layout.header_fields.values():
                     if val and val in right_text:
                         skip_right = True
                         break
-                if not skip_right:
+                if skip_right:
+                    pass
+                elif _date_line.match(stripped_right):
+                    # Capture standalone dates on the right side (e.g., "1 April 2020")
+                    if "invoice_date" not in layout.header_fields:
+                        layout.header_fields["invoice_date"] = stripped_right
+                else:
                     right_lines.append(right_text)
 
-        raw_left = [l for l in left_lines if l.strip()]
         raw_right = [r for r in right_lines if r.strip()]
 
         # Clean bill-to zone: remove the "Invoice to:" / "Bill To:" label,
@@ -377,25 +361,28 @@ class LayoutAnalyzer:
         )
 
         def _clean_zone(lines: list[str]) -> list[str]:
-            return [l for l in lines if not _skip_bill_to.match(l.strip())]
+            return [l for l in lines if l.strip() and not _skip_bill_to.match(l.strip())]
 
-        cleaned_left = _clean_zone(raw_left)
-        cleaned_right = _clean_zone(raw_right)
-
-        # Detect vendor/bill-to swap based on where the "Bill To" label was found
+        # When bill-to label is on the left:
+        #   - Lines BEFORE the label on the left = vendor (e.g., company name/logo text)
+        #   - Lines AFTER the label on the left = bill-to (customer info)
+        #   - Right column = header fields (already extracted) or additional vendor info
         if bill_to_label_side == "left":
-            # "Billed to:" is on the left → left=bill-to, right=vendor
-            layout.vendor_zone = cleaned_right
-            layout.bill_to_zone = cleaned_left
+            layout.vendor_zone = _clean_zone(left_lines_before_bt)
+            layout.bill_to_zone = _clean_zone(left_lines_after_bt)
+            # If vendor zone is empty, check right column for vendor info
+            if not layout.vendor_zone and raw_right:
+                layout.vendor_zone = _clean_zone(raw_right)
         else:
             # Default (label on right or no label): left=vendor, right=bill-to
-            layout.vendor_zone = cleaned_left
-            layout.bill_to_zone = cleaned_right
+            all_left = left_lines_before_bt + left_lines_after_bt
+            layout.vendor_zone = _clean_zone(all_left)
+            layout.bill_to_zone = _clean_zone(raw_right)
 
         # Try to extract header fields from right-column lines too
         for line in right_lines:
             stripped = line.strip()
-            if re.match(r"p\.?o\.?\s*no", stripped, re.IGNORECASE) and ":" in stripped:
+            if re.match(r"p\.?o\.?\s*(?:no|ref(?:erence)?)", stripped, re.IGNORECASE) and ":" in stripped:
                 m = re.search(r":\s*(\S+)", stripped)
                 if m and "po_number" not in layout.header_fields:
                     layout.header_fields["po_number"] = m.group(1)
@@ -406,26 +393,27 @@ class LayoutAnalyzer:
         row: LayoutRow,
         layout: InvoiceLayout,
     ) -> bool:
-        """
-        Extract label→value from header fields like 'Invoice No: 12345'.
 
-        Returns True if a field was extracted.
-        """
+
         field_labels = {
             r"invoice\s*(?:no|number|#|num)": "invoice_number",
-            r"p\.?o\.?\s*(?:no|number|#|num)?": "po_number",
+            r"p\.?o\.?\s*(?:no|number|#|num|ref(?:erence)?)?": "po_number",
             r"(?:invoice\s*)?date\s*(?:issued)?": "invoice_date",
             r"due\s*date|payment\s*due": "due_date",
         }
 
-        lower = text.strip().lower().rstrip(":")
+        lower = text.strip().lower().rstrip(":.")
         for pattern, field_name in field_labels.items():
             if re.match(pattern, lower):
-                # Value might be in the same text after ":"
-                colon_match = re.search(r":\s*(.+)", text)
-                if colon_match:
-                    layout.header_fields[field_name] = colon_match.group(1).strip()
-                    return True
+                # Value might be in the same text after ":" or "."
+                # e.g. "Invoice No. 2025-290" or "Invoice No: 2025-290"
+                sep_match = re.search(r"[.:]\s*(.+)", text)
+                if sep_match:
+                    val = sep_match.group(1).strip()
+                    # Avoid capturing just the label suffix (e.g., "No" from "Invoice No.")
+                    if val and re.search(r"\d", val):
+                        layout.header_fields[field_name] = val
+                        return True
 
                 # Or value might be in the next block on the same row
                 blocks = row.left_blocks
@@ -443,14 +431,8 @@ class LayoutAnalyzer:
         rows: list[LayoutRow],
         table_start: int,
     ) -> int:
-        """
-        Find where the table data ends. Looks for totals keywords,
-        payment section, or a significant Y gap.
 
-        The Y-gap threshold is adaptive: it measures the typical row
-        spacing from the first two data rows and only breaks on gaps
-        that are significantly larger (2x the normal spacing).
-        """
+
         # Compute typical row spacing from first data rows
         typical_gap = 50.0  # generous default
         if table_start + 2 < len(rows):
@@ -489,14 +471,8 @@ class LayoutAnalyzer:
         table_end: int,
         layout: InvoiceLayout,
     ) -> None:
-        """
-        Extract table data rows. Each row's blocks are aligned to
-        the header columns by X position.
 
-        Handles multi-line descriptions by merging continuation rows
-        (rows that only have content in the description column) into
-        the previous data row.
-        """
+
         if table_start + 1 >= table_end:
             return
 
@@ -551,13 +527,8 @@ class LayoutAnalyzer:
         rows: list[LayoutRow],
         layout: InvoiceLayout,
     ) -> None:
-        """
-        Extract totals and payment info from the footer zone.
 
-        Handles mixed rows where totals labels (Tax, TOTAL) share
-        horizontal space with payment labels (Bank Code, Bank Name)
-        in a multi-column footer layout.
-        """
+
         for row in rows:
             # Check each block individually — a single row may have
             # both payment info (left) and totals (right)
@@ -581,10 +552,8 @@ class LayoutAnalyzer:
         row: LayoutRow,
         layout: InvoiceLayout,
     ) -> None:
-        """
-        Check if a block is a totals label, and if so find its value
-        in the nearest block to its right on the same row.
-        """
+
+
         total_labels = {
             "sub-total": "subtotal",
             "subtotal": "subtotal",
@@ -617,7 +586,11 @@ class LayoutAnalyzer:
                     if money:
                         layout.totals[field_name] = money.group(0)
                         return
-            return
+                    # Value might be in a separate block to the right
+                    matched_field = field_name
+                    break
+            if matched_field is None:
+                return
 
         # Find the nearest monetary block to the right
         for other in row.left_blocks:
@@ -633,18 +606,8 @@ class LayoutAnalyzer:
         rows: list[LayoutRow],
         page_mid: float,
     ) -> str:
-        """
-        Build a layout-aware text representation.
 
-        Instead of interleaving left/right columns (which breaks regex),
-        we output:
-          1. Vendor zone lines
-          2. Bill-to zone lines (with "Bill To:" label)
-          3. Header fields (Invoice No, Date, PO, etc.)
-          4. Table (header + data, tab-separated columns)
-          5. Totals (label: value)
-          6. Payment info
-        """
+
         parts: list[str] = []
 
         # Vendor zone

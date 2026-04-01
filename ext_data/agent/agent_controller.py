@@ -1,15 +1,8 @@
-"""
-Agent controller – main pipeline orchestrator.
-
-1. Detect file type
-2. Extract text (parser first → OCR fallback)
-3. Run extraction engine
-4. Return structured JSON
-"""
 
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from ext_data.ingestion.file_detector import FileDetector
@@ -25,28 +18,16 @@ logger = logging.getLogger(__name__)
 
 
 class AgentController:
-    """
-    Orchestrates the end-to-end invoice extraction pipeline.
-    """
+
+
 
     def __init__(self) -> None:
         self._engine = ExtractionEngine()
         self._layout_analyzer = LayoutAnalyzer()
 
     def process(self, file_path: str) -> dict[str, Any]:
-        """
-        Process a single invoice file and return structured data.
 
-        Parameters
-        ----------
-        file_path : str
-            Path to a PDF or DOCX invoice.
 
-        Returns
-        -------
-        dict
-            Structured invoice JSON.
-        """
         # ── Step 1: Detect file type ──────────────────────────
         file_type = FileDetector.detect(file_path)
         logger.info("Detected file type: %s", file_type)
@@ -86,16 +67,10 @@ class AgentController:
     def _extract_from_pdf(
         self, file_path: str,
     ) -> tuple[str, list[dict], dict]:
-        """
-        Try block-level digital extraction first (preserves layout).
-        If the PDF is scanned, fall back to OCR with bounding boxes.
 
-        Returns
-        -------
-        tuple[str, list[dict], dict]
-            (text, word_boxes, layout_fields)
-        """
-        text = PDFParser.extract_text(file_path)
+
+        flat_text = PDFParser.extract_text(file_path)
+        text = flat_text
         word_boxes: list[dict] = []
         layout_fields: dict = {}
 
@@ -124,6 +99,10 @@ class AgentController:
                 # Package layout-derived fields for the extraction engine
                 layout_fields = self._layout_to_fields(layout)
 
+                # Preserve flat text for fields (e.g. payment terms) that
+                # may appear in sections dropped by layout reconstruction
+                layout_fields["_flat_text"] = flat_text
+
             except Exception as exc:
                 logger.warning(
                     "Block extraction failed, using flat text: %s", exc,
@@ -147,13 +126,27 @@ class AgentController:
 
     @staticmethod
     def _layout_to_fields(layout) -> dict:
-        """Convert InvoiceLayout into a flat dict for the extraction engine."""
+
+
         fields: dict = {}
 
         if layout.vendor_zone:
-            fields["vendor_name"] = layout.vendor_zone[0]
-            if len(layout.vendor_zone) > 1:
-                fields["vendor_address"] = ", ".join(layout.vendor_zone[1:])
+            # Join vendor zone lines that look like a name (no address markers)
+            name_parts: list[str] = []
+            address_parts: list[str] = []
+            for line in layout.vendor_zone:
+                stripped = line.strip()
+                # Lines with digits, commas, or postal patterns are likely address
+                if re.search(r"\d.*[A-Z]{1,2}\d", stripped) or ", " in stripped:
+                    address_parts.append(stripped)
+                elif address_parts:
+                    # Once we hit address, rest is address
+                    address_parts.append(stripped)
+                else:
+                    name_parts.append(stripped)
+            fields["vendor_name"] = " ".join(name_parts) if name_parts else layout.vendor_zone[0]
+            if address_parts:
+                fields["vendor_address"] = ", ".join(address_parts)
 
         if layout.bill_to_zone:
             fields["bill_to"] = ", ".join(layout.bill_to_zone)

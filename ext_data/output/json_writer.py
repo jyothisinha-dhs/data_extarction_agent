@@ -1,6 +1,3 @@
-"""
-Output formatter – writes structured extraction results to JSON.
-"""
 
 from __future__ import annotations
 
@@ -13,7 +10,8 @@ logger = logging.getLogger(__name__)
 
 
 class JSONWriter:
-    """Serialize extraction results to a JSON file or string."""
+
+
 
     @staticmethod
     def to_string(data: dict[str, Any], indent: int = 2) -> str:
@@ -21,11 +19,8 @@ class JSONWriter:
 
     @staticmethod
     def to_file(data: dict[str, Any], output_path: str, indent: int = 2) -> str:
-        """
-        Write data to a JSON file.
 
-        Returns the absolute path of the written file.
-        """
+
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
         with open(output_path, "w", encoding="utf-8") as fh:

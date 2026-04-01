@@ -1,6 +1,3 @@
-"""
-Central configuration for the invoice extraction pipeline.
-"""
 
 import os
 
